@@ -181,7 +181,7 @@ def Run()
 
   # The minimap treats the acwrite buffer as a source.
   if Available('simpleminimap')
-    silent SimpleMinimapOpen
+    execute 'silent SimpleMinimapOpen'
     assert_true(WaitFor(() => {
       for session in values(get(simpleminimap#DebugStatus(), 'sessions', {}))
         if get(session, 'source_bufnr', -1) == remote_buf
@@ -190,7 +190,7 @@ def Run()
       endfor
       return false
     }), 'the minimap did not adopt the remote buffer as its source')
-    silent SimpleMinimapClose
+    execute 'silent SimpleMinimapClose'
     add(exercised, 'simpleminimap: remote buffer as source')
   endif
 
@@ -281,18 +281,31 @@ def Run()
     add(exercised, 'simplestartify: profile source')
   endif
 
-  # SimpleMarkdown treats a remote markdown buffer as markdown.
+  # The filetype or an unrelated quickfix entry is not proof of a ToC.
   if Available('simplemarkdown')
-    writefile(['# Remote', '', 'body'], BASE .. '/src/doc.md')
+    writefile(['# Suite remote outline parent', '', 'body',
+      '## Suite remote outline child', '', 'child body'], BASE .. '/src/doc.md')
     g:VimrcRemoteOpen(BASE .. '/src/doc.md')
-    assert_true(WaitFor(() => getline(1) ==# '# Remote'),
+    assert_true(WaitFor(() => getline(1) ==# '# Suite remote outline parent'),
       'the remote markdown buffer never loaded')
     assert_equal('markdown', &filetype)
-    silent! SimpleMarkdownToc
-    assert_true(WaitFor(() => !empty(getqflist()) || !empty(getloclist(0))
-      || &filetype ==# 'markdown'),
-      'SimpleMarkdown refused the remote markdown buffer')
-    add(exercised, 'simplemarkdown: remote markdown buffer')
+    var markdown = bufnr()
+    var tick = b:changedtick
+    var expected = [[1, 1, 'Suite remote outline parent'],
+      [4, 2, 'Suite remote outline child']]
+    # Resolve optional commands only after deciding to exercise their plugin.
+    execute 'silent SimpleMarkdownToc'
+    var outline_ready = WaitFor(() => {
+      if getbufvar(markdown, 'simplemarkdown_outline_tick', -1) != tick
+        return false
+      endif
+      var outline = getbufvar(markdown, 'simplemarkdown_outline', [])
+      return mapnew(outline, (_, entry) => [entry.src, entry.level, entry.text]) == expected
+    })
+    assert_true(outline_ready, 'SimpleMarkdown did not return the current remote heading text and locations')
+    if outline_ready
+      add(exercised, 'simplemarkdown: current remote heading text and locations')
+    endif
   endif
 
   # SimpleTree exports the selection SimpleRemote uploads from.
@@ -312,6 +325,13 @@ def Run()
     autocmd BufWritePre remote://* g:suite_writepre += 1
   augroup END
   FocusBuffer(remote_buf)
+  # Vim may unload a hidden source and asynchronously reread it on return.
+  # Do not edit before the remote snapshot is ready to authorize the save.
+  if !WaitFor(() => empty(get(b:, 'vimrc_remote_read', {}))
+      && get(get(b:, 'vimrc_remote', {}), 'path', '') ==# BASE .. '/src/main.rs'
+      && getline(2) ==# '    let x = 1;')
+    throw 'the remote source was not ready after returning to it'
+  endif
   setline(2, '    let x = 2;')
   write
   assert_true(WaitFor(() => readfile(BASE .. '/src/main.rs')[1] ==# '    let x = 2;'),
