@@ -15,9 +15,13 @@ mkdir(BASE .. '/src', 'p')
 mkdir(BASE .. '/dest', 'p')
 writefile(['alpha  '], BASE .. '/src/alpha.txt')
 writefile(['beta'], BASE .. '/src/beta.txt')
+writefile(['not a directory'], BASE .. '/blocked-state')
+mkdir(BASE .. '/run', '', 0o700)
+$XDG_RUNTIME_DIR = BASE .. '/run'
 writefile(['{"workspace": "events"}'], BASE .. '/simplecc.json')
 
 g:simpleremote_use_daemon = 1
+g:simpleremote_state_dir = BASE .. '/blocked-state/remote'
 g:simpleremote_daemon_path = REPO .. '/target/debug/simpleremote-daemon'
 g:simpleremote_use_sshfs = 'never'
 g:simpleremote_workspace_mode = 'virtual'
@@ -117,6 +121,10 @@ def Run()
   execute 'SimpleRemoteConnect ssh ' .. TARGET .. ' ' .. fnameescape(BASE)
   assert_true(WaitFor(Ready), 'workspace did not become ready')
   assert_true(WaitFor(() => !empty(Named('runtime'))), 'RuntimeReady never fired')
+  assert_true(WaitFor(() => !empty(Named('connected'))), 'unavailable history blocked Connected')
+  assert_equal([], g:SimpleRemoteRecentWorkspaces(), 'unavailable history must read as empty')
+  assert_equal(['not a directory'], readfile(BASE .. '/blocked-state'))
+  g:simpleremote_state_dir = BASE .. '/state/simpleremote'
   var connected = Named('connected')
   assert_equal(1, len(connected))
   assert_equal('SimpleRemoteConnected', connected[0].event)
@@ -316,6 +324,9 @@ def Run()
     ->filter((_, name) => index(['disconnected', 'connecting', 'connected'], name) >= 0)
   assert_equal(['disconnected', 'connecting', 'connected'], order)
   assert_equal('reconnect', Named('disconnected')[0].reason)
+  assert_true(filereadable(g:simpleremote_state_dir .. '/recent.json'),
+    'history was not persisted after its directory became available')
+  assert_true(!empty(g:SimpleRemoteRecentWorkspaces()), 'available history was not read back')
 
   # Without a runtime there is no argv-safe transport, and the terminal spec
   # falls back to plain ssh.

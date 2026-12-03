@@ -81,3 +81,16 @@ command-lifecycle:
 	SIMPLEREMOTE_TEST_ROOT="$(CURDIR)" \
 	SIMPLEREMOTE_TEST_TARGET="fixture-target" \
 	vim -Nu NONE -n -i NONE -es -S tests/command_lifecycle.vim
+
+# Real daemon integration with an explicitly selected SimpleTreesitter checkout.
+# Keep this separate from check, which must also run without sibling plugins.
+.PHONY: treesitter-eol
+SIMPLETREESITTER_TEST_ROOT ?= $(abspath ../simpletreesitter)
+treesitter-eol:
+	cargo build --locked
+	cargo build --locked --manifest-path "$(SIMPLETREESITTER_TEST_ROOT)/Cargo.toml"
+	PATH="$(CURDIR)/tests/fixtures:$$PATH" \
+	SIMPLEREMOTE_TEST_ROOT="$(CURDIR)" \
+	SIMPLEREMOTE_TEST_TARGET="fixture-target" \
+	SIMPLETREESITTER_TEST_ROOT="$(SIMPLETREESITTER_TEST_ROOT)" \
+	vim -Nu NONE -n -i NONE -es -S tests/treesitter_remote_eol.vim

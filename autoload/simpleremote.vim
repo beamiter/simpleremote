@@ -1800,17 +1800,17 @@ def DeactivateWorkspace(remote: dict<any>)
 enddef
 
 def HistoryFile(): string
-  EnsurePrivateDir(ProjectionStateDir())
+  # Resolving and reading history must not create or chmod a directory.
   return get(g:, 'simpleremote_history_file',
     ProjectionStateDir() .. '/recent.json')
 enddef
 
 def RecentSpecs(): list<dict<any>>
-  var file = HistoryFile()
-  if !filereadable(file)
-    return []
-  endif
   try
+    var file = HistoryFile()
+    if !filereadable(file)
+      return []
+    endif
     var decoded = json_decode(join(readfile(file), "\n"))
     return type(decoded) == v:t_list ? decoded : []
   catch
@@ -1845,8 +1845,12 @@ def RecordRecent()
     endif
   endfor
   try
-    mkdir(fnamemodify(HistoryFile(), ':h'), 'p', 0o700)
-    writefile([json_encode(recent)], HistoryFile())
+    if !EnsurePrivateDir(ProjectionStateDir())
+      return
+    endif
+    var file = HistoryFile()
+    mkdir(fnamemodify(file, ':h'), 'p', 0o700)
+    writefile([json_encode(recent)], file)
   catch
     # History is convenience state and must never break a live connection.
   endtry

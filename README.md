@@ -65,6 +65,11 @@ one test that exercises the contract instead of a stub of it. It is separate
 from `make check` because that gate must pass in a checkout containing this
 plugin alone.
 
+Run `make treesitter-eol SIMPLETREESITTER_TEST_ROOT=/path/to/simpletreesitter`
+for the focused byte-exact save/reopen and parser ACK checks. Select a
+SimpleTreeSitter checkout that supports end-of-line-aware incremental sync.
+It uses both real daemons and a local SSH fixture, not a remote host.
+
 Everything a sibling needs is a global function or a `User` event, all
 feature-detected, none required. `:help simpleremote-suite` maps who uses
 what; the short list:
