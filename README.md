@@ -70,6 +70,18 @@ for the focused byte-exact save/reopen and parser ACK checks. Select a
 SimpleTreeSitter checkout that supports end-of-line-aware incremental sync.
 It uses both real daemons and a local SSH fixture, not a remote host.
 
+For virtual `remote://` buffers, a checked `:write` honors SimpleEditorConfig's
+explicit UTF-8 BOM on/off and LF/CRLF settings for supported UTF-8 text. Those
+settings affect the saved bytes, not the plugin's raw read representation.
+Without an applied format rule, the byte path is unchanged. Binary mode, NUL
+or invalid UTF-8 content, and snapshots with mixed line endings keep their
+raw bytes; other encodings are not transcoded. This does not change the raw
+file API or transfers.
+
+Run `make editorconfig-format SIMPLEEDITORCONFIG_TEST_ROOT=/path/to/simpleeditorconfig`
+to compare the bytes written by the real remote agent across first save and
+reopen, using a local SSH fixture.
+
 Everything a sibling needs is a global function or a `User` event, all
 feature-detected, none required. `:help simpleremote-suite` maps who uses
 what; the short list:

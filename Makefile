@@ -94,3 +94,14 @@ treesitter-eol:
 	SIMPLEREMOTE_TEST_TARGET="fixture-target" \
 	SIMPLETREESITTER_TEST_ROOT="$(SIMPLETREESITTER_TEST_ROOT)" \
 	vim -Nu NONE -n -i NONE -es -S tests/treesitter_remote_eol.vim
+
+# Real remote daemon/agent and EditorConfig, with local fixture SSH.
+.PHONY: editorconfig-format
+SIMPLEEDITORCONFIG_TEST_ROOT ?= $(abspath ../simpleeditorconfig)
+editorconfig-format:
+	cargo build --locked
+	PATH="$(CURDIR)/tests/fixtures:$$PATH" \
+	SIMPLEREMOTE_TEST_ROOT="$(CURDIR)" \
+	SIMPLEREMOTE_TEST_TARGET="fixture-target" \
+	SIMPLEEDITORCONFIG_TEST_ROOT="$(SIMPLEEDITORCONFIG_TEST_ROOT)" \
+	vim -Nu NONE -n -i NONE -es -S tests/editorconfig_remote_format.vim

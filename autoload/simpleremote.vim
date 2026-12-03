@@ -106,15 +106,96 @@ def EncodeLinesToBase64(lines: list<string>, final_eol: bool): string
   var raw_file = tempname()
   var encoded = ''
   try
-    writefile(final_eol ? lines + [''] : lines, raw_file, 'b')
+    if writefile(final_eol ? lines + [''] : lines, raw_file, 'b') != 0
+      throw 'cannot serialize remote save'
+    endif
     encoded = system(printf('base64 < %s', shellescape(raw_file)))
-      ->substitute('\n', '', 'g')
-  catch
-    encoded = ''
+    if v:shell_error != 0
+      throw 'cannot encode remote save'
+    endif
   finally
     delete(raw_file)
   endtry
-  return encoded
+  return substitute(encoded, '\n', '', 'g')
+enddef
+
+# The raw buffer representation is intentional. Only an explicitly applied
+# UTF-8 EditorConfig format changes the bytes sent by a checked write.
+def RawLineFormat(lines: list<string>, final_eol: bool): string
+  var lf = false
+  var crlf = false
+  for index in range(len(lines) - (final_eol ? 0 : 1))
+    if lines[index] =~# '\r$'
+      crlf = true
+    else
+      lf = true
+    endif
+    if lf && crlf
+      return 'mixed'
+    endif
+  endfor
+  return crlf ? 'dos' : 'unix'
+enddef
+
+def RemoteSaveFormat(buf: number): dict<any>
+  var props: any = getbufvar(buf, 'simpleeditorconfig', {})
+  var encoding = getbufvar(buf, '&fileencoding')
+  if type(props) != v:t_dict || &encoding !=# 'utf-8'
+      || (encoding !=# '' && encoding !=# 'utf-8') || getbufvar(buf, '&binary')
+    return {}
+  endif
+  var result: dict<any> = {}
+  var charset = get(props, 'charset', '')
+  if type(charset) == v:t_string && index(['utf-8', 'utf-8-bom'], tolower(charset)) >= 0
+    result.bom = !!getbufvar(buf, '&bomb')
+  endif
+  var ending = get(props, 'end_of_line', '')
+  var ff = getbufvar(buf, '&fileformat')
+  if type(ending) == v:t_string && index(['lf', 'crlf'], tolower(ending)) >= 0
+      && index(['unix', 'dos'], ff) >= 0
+    result.fileformat = ff
+  endif
+  return result
+enddef
+
+def FormattedRemoteLines(buf: number, final_eol: bool, format: dict<any>): list<string>
+  var lines = getbufline(buf, 1, '$')
+  var info = getbufvar(buf, 'vimrc_remote', {})
+  var source_eol = get(info, 'read_final_eol', false)
+  var raw = get(info, 'line_format', 'unix')
+  if empty(format) || raw ==# 'mixed'
+    return lines
+  endif
+  for line in lines
+    # Vim represents embedded NUL as NL in a line. Leave it and invalid UTF-8
+    # bytes alone, even if an EditorConfig file requests text conversion.
+    if stridx(line, "\n") >= 0 || (line =~# '[^\x01-\x7f]'
+        && list2str(str2list(line, true), true) !=# line)
+      return lines
+    endif
+  endfor
+  if has_key(format, 'fileformat')
+    if raw ==# 'dos'
+      for index in range(len(lines) - (source_eol ? 0 : 1))
+        lines[index] = substitute(lines[index], '\r$', '', '')
+      endfor
+    endif
+    if format.fileformat ==# 'dos'
+      for index in range(len(lines) - (final_eol ? 0 : 1))
+        lines[index] ..= "\r"
+      endfor
+    endif
+  endif
+  if has_key(format, 'bom') && !empty(lines)
+    var bom = nr2char(0xfeff)
+    if stridx(lines[0], bom) == 0
+      lines[0] = strpart(lines[0], strlen(bom))
+    endif
+    if format.bom
+      lines[0] = bom .. lines[0]
+    endif
+  endif
+  return lines
 enddef
 
 def Error(message: string)
@@ -1052,6 +1133,9 @@ def ApplyRemoteRead(buf: number, generation: number, request_id: number,
     uri: uri,
     generation: generation,
     snapshot: snapshot,
+    line_format: RawLineFormat(lines, final_eol),
+    read_final_eol: final_eol,
+    read_empty: !final_eol && (lines ==# [''] || lines ==# [nr2char(0xfeff)]),
   })
   setbufvar(buf, '&modified', 0)
   # A fresh successful read is a new disk snapshot. Completed write ACKs refer
@@ -1279,12 +1363,20 @@ def ReadRemote(uri: string)
 enddef
 
 def BufferHasFinalEol(buf: number): bool
+  # Vim can write a BOM to an empty file without inventing a payload line.
+  var info = getbufvar(buf, 'vimrc_remote', {})
+  if get(info, 'read_empty', false) && !empty(RemoteSaveFormat(buf))
+    var lines = getbufline(buf, 1, 2)
+    if lines ==# [''] || lines ==# [nr2char(0xfeff)]
+      return false
+    endif
+  endif
   return !!(getbufvar(buf, '&endofline')
     || (getbufvar(buf, '&fixendofline') && !getbufvar(buf, '&binary')))
 enddef
 
 def FireRemoteWritePost(buf: number, generation: number, tick: number,
-    final_eol: bool)
+    final_eol: bool, format: dict<any>)
   var winid = bufwinid(buf)
   if winid > 0
     setbufvar(buf, 'vimrc_remote_writepost_pending', {})
@@ -1294,6 +1386,7 @@ def FireRemoteWritePost(buf: number, generation: number, tick: number,
       generation: generation,
       tick: tick,
       final_eol: final_eol,
+      format: format,
     })
   endif
 enddef
@@ -1328,20 +1421,23 @@ def FinishRemoteWrite(buf: number, generation: number, serial: number, tick: num
     Error('[VimrcRemote] save failed: ' .. body .. '; :SimpleRemoteCompare opens a read-only comparison')
     return
   endif
+  var format = get(state, 'save_format', {})
   # Even if local edits continued, the ACK establishes the new remote baseline.
   info.snapshot = body
   setbufvar(buf, 'vimrc_remote', info)
   if getbufvar(buf, 'changedtick', -1) == tick && BufferHasFinalEol(buf) == final_eol
+      && RemoteSaveFormat(buf) ==# format
     state.status = 'success'
     state.message = ''
     setbufvar(buf, 'vimrc_remote_write_state', state)
     setbufvar(buf, '&modified', 0)
-    FireRemoteWritePost(buf, generation, tick, final_eol)
+    FireRemoteWritePost(buf, generation, tick, final_eol, format)
     # WritePost can edit/undo or start a newer save. Never overwrite its newer
     # serial; edits after our ACK still differ from the acknowledged snapshot.
     var latest = getbufvar(buf, 'vimrc_remote_write_state', {})
     if get(latest, 'serial', -1) == serial
-        && (getbufvar(buf, 'changedtick', -1) != tick || BufferHasFinalEol(buf) != final_eol)
+        && (getbufvar(buf, 'changedtick', -1) != tick || BufferHasFinalEol(buf) != final_eol
+          || RemoteSaveFormat(buf) !=# format)
       latest.status = 'stale'
       latest.message = 'buffer changed during write completion hooks'
       setbufvar(buf, 'vimrc_remote_write_state', latest)
@@ -1411,8 +1507,10 @@ def WriteRemote(buf: number = bufnr())
     state.tick = tick
     state.final_eol = final_eol
     state.path = info.path
+    var format = RemoteSaveFormat(buf)
+    state.save_format = format
     setbufvar(buf, 'vimrc_remote_write_state', state)
-    var encoded = EncodeLinesToBase64(getbufline(buf, 1, '$'), final_eol)
+    var encoded = EncodeLinesToBase64(FormattedRemoteLines(buf, final_eol, format), final_eol)
     Send('write-checked', {path: info.path, expected_token: info.snapshot, content_b64: encoded}, (ok, body) =>
       FinishRemoteWrite(buf, generation, serial, tick, final_eol, ok, body))
   catch
@@ -5657,9 +5755,10 @@ def g:VimrcRemoteActivateBuffer()
           && b:changedtick == get(writepost, 'tick', -1) && !&modified
     if current_write
           && BufferHasFinalEol(bufnr()) == get(writepost, 'final_eol', false)
+          && RemoteSaveFormat(bufnr()) ==# get(writepost, 'format', {})
       execute 'silent doautocmd <nomodeline> BufWritePost'
     elseif current_write
-      # A script may alter EOL/binary options while the buffer is hidden;
+      # A script may alter byte-level format options while the buffer is hidden;
       # Vim does not mark that byte-level change modified on its own.
       setlocal modified
     endif
