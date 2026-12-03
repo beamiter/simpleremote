@@ -1,4 +1,4 @@
-.PHONY: build install check workspace-sync virtual-tree runtime-exec transport-bridge integration-events install-guard suite-check
+.PHONY: build install check workspace-sync virtual-tree runtime-exec transport-bridge integration-events install-guard suite-check workspace-picker
 
 build:
 	cargo build --release --locked
@@ -12,6 +12,7 @@ check:
 	cargo test --locked
 	vim -Nu NONE -n -i NONE -es -S tests/defcompile.vim
 	$(MAKE) workspace-sync
+	$(MAKE) workspace-picker
 	$(MAKE) virtual-tree
 	python3 tests/tree_confirm.py
 	python3 tests/conditional_save.py
@@ -26,6 +27,10 @@ workspace-sync:
 	SIMPLEREMOTE_TEST_ROOT="$(CURDIR)" \
 	SIMPLEREMOTE_TEST_TARGET="fixture-target" \
 	vim -Nu NONE -n -i NONE -es -S tests/workspace_sync.vim
+
+workspace-picker:
+	SIMPLEREMOTE_TEST_ROOT="$(CURDIR)" \
+	vim -Nu NONE -n -i NONE -es -V1 -S tests/workspace_picker.vim
 
 virtual-tree:
 	PATH="$(CURDIR)/tests/fixtures:$$PATH" \

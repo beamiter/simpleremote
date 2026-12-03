@@ -9,6 +9,10 @@ local transport processes and is built by `install.sh`.
 Plug 'beamiter/simpleremote', { 'do': './install.sh' }
 ```
 
+Open `:SimpleRemoteConnect` in local Vim to choose a saved workspace, select an
+SSH alias, or enter a target manually. Running Docker containers appear in the
+background, so a slow or stopped Docker engine doesn't delay SSH access.
+
 ## Rust runtime
 
 `simpleremote-daemon agent --protocol json` supervises the persistent remote

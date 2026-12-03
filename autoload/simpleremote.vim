@@ -2022,38 +2022,12 @@ def SshSpecs(): list<dict<any>>
   return result
 enddef
 
-def DockerSpecs(): list<dict<any>>
-  if !executable('docker')
-    return []
-  endif
-  var lines = systemlist('docker ps --format '
-    .. shellescape('{{.Names}}\t{{.Image}}'))
-  if v:shell_error != 0
-    return []
-  endif
-  var result: list<dict<any>> = []
-  for line in lines
-    var fields = split(line, "\t", 1)
-    if !empty(fields) && !empty(fields[0])
-      add(result, {
-        kind: 'docker',
-        target: fields[0],
-        root: '',
-        detail: len(fields) > 1 ? fields[1] : '',
-        source: 'docker',
-      })
-    endif
-  endfor
-  return result
-enddef
-
-def CandidateSpecs(kinds: list<string> = []): list<dict<any>>
+def CandidateSpecs(values: list<dict<any>>): list<dict<any>>
   var result: list<dict<any>> = []
   var seen: dict<bool> = {}
-  var candidates = ConfiguredProfiles() + RecentSpecs() + SshSpecs() + DockerSpecs()
-  for value in candidates
+  for value in values
     var spec = NormalizeSpec(value)
-    if empty(spec) || (!empty(kinds) && index(kinds, spec.kind) < 0)
+    if empty(spec)
       continue
     endif
     var key = spec.kind .. "\t" .. spec.target .. "\t" .. get(spec, 'root', '')
@@ -2100,32 +2074,136 @@ def SelectCandidate(specs: list<dict<any>>, result: number)
   if result <= 0 || result > len(specs)
     return
   endif
-  ConnectSpec(specs[result - 1])
+  var spec = specs[result - 1]
+  if get(spec, 'manual', false)
+    var target = input(spec.kind .. ' target: ')
+    if !empty(target)
+      ConnectSpec({kind: spec.kind, target: target, root: ''})
+    endif
+  else
+    ConnectSpec(spec)
+  endif
 enddef
 
-def PickTargets(kinds: list<string> = [])
-  var specs = CandidateSpecs(kinds)
-  if empty(specs)
-    var kind_choice = confirm('SimpleRemote transport', "&SSH\n&Docker\n&Cancel", 1)
-    if kind_choice == 3 || kind_choice == 0
-      return
-    endif
-    var kind = kind_choice == 1 ? 'ssh' : 'docker'
-    var target = input(kind .. ' target: ')
-    if !empty(target)
-      ConnectSpec({kind: kind, target: target, root: ''})
-    endif
+def PickerLabels(specs: list<dict<any>>): list<string>
+  return mapnew(specs, (_, spec) => get(spec, 'manual', false)
+    ? (spec.kind ==# 'ssh' ? 'Enter SSH target…' : 'Enter Docker container…')
+    : SpecLabel(spec))
+enddef
+
+def StopDockerDiscovery(state: dict<any>)
+  if state.done
     return
   endif
-  var labels = mapnew(specs, (_, spec) => SpecLabel(spec))
+  state.done = true
+  if get(state, 'timer', 0) > 0
+    timer_stop(state.timer)
+  endif
+  var job = get(state, 'job', v:null)
+  if job != v:null && job_status(job) ==# 'run'
+    # This job only lists containers; never touch an active workspace job.
+    job_stop(job, 'kill')
+  endif
+enddef
+
+def DockerDiscoveryStatus(state: dict<any>, status: string)
+  if !empty(popup_getpos(state.popup))
+    popup_setoptions(state.popup, {title: ' SimpleRemote targets | ' .. status .. ' '})
+  endif
+enddef
+
+def FinishDockerDiscovery(state: dict<any>)
+  if state.done || !state.closed || !state.exited
+    return
+  endif
+  StopDockerDiscovery(state)
+  if empty(popup_getpos(state.popup))
+    return
+  endif
+  if state.status != 0
+    DockerDiscoveryStatus(state, 'Docker unavailable')
+    return
+  endif
+  var specs: list<dict<any>> = state.specs
+  # Preserve the existing order, including the manual entries. Appending
+  # ensures Enter still chooses the same target while discovery completes.
+  var prefix = len(specs) - 2
+  var existing = prefix > 0 ? specs[0 : prefix - 1] : []
+  var candidates = CandidateSpecs(existing + state.found)
+  if len(candidates) > len(existing)
+    var selected = getcurpos(state.popup)[1]
+    extend(specs, candidates[len(existing) :])
+    popup_settext(state.popup, PickerLabels(specs))
+    if selected > 0
+      win_execute(state.popup, 'call cursor(' .. selected .. ', 1)')
+    endif
+  endif
+  popup_setoptions(state.popup, {title: ' SimpleRemote targets '})
+enddef
+
+def StartDockerDiscovery(state: dict<any>)
+  DockerDiscoveryStatus(state, 'looking for Docker containers…')
+  try
+    state.job = job_start(['docker', 'ps', '--format', '{{.Names}}\t{{.Image}}'], {
+      in_io: 'null', out_io: 'pipe', err_io: 'null', out_mode: 'nl',
+      out_cb: (_, line) => {
+        if !state.done && len(state.found) < 256 && strlen(line) <= 4096
+          var fields = split(line, "\t", 1)
+          if len(fields) == 2 && fields[0] =~# '^[a-zA-Z0-9][a-zA-Z0-9_.-]*$'
+            add(state.found, {kind: 'docker', target: fields[0], root: '',
+              detail: strtrans(fields[1]), source: 'docker'})
+          endif
+        endif
+      },
+      close_cb: (_) => {
+        state.closed = true
+        FinishDockerDiscovery(state)
+      },
+      exit_cb: (_, status) => {
+        state.status = status
+        state.exited = true
+        FinishDockerDiscovery(state)
+      },
+    })
+    if job_status(state.job) ==# 'fail'
+      StopDockerDiscovery(state)
+      DockerDiscoveryStatus(state, 'Docker unavailable')
+    elseif !state.done
+      state.timer = timer_start(
+        ConfigInt('simpleremote_container_discovery_timeout_ms', 1500, 1), (_) => {
+          StopDockerDiscovery(state)
+          DockerDiscoveryStatus(state, 'Docker discovery timed out')
+        })
+    endif
+  catch
+    StopDockerDiscovery(state)
+    DockerDiscoveryStatus(state, 'Docker unavailable')
+  endtry
+enddef
+
+def PickTargets()
+  var specs = CandidateSpecs(ConfiguredProfiles() + RecentSpecs() + SshSpecs())
+  add(specs, {kind: 'ssh', manual: true})
+  add(specs, {kind: 'docker', manual: true})
+  var labels = PickerLabels(specs)
   if exists('*popup_menu') == 1
-    popup_menu(labels, {
+    var found: list<dict<any>> = []
+    var state: dict<any> = {done: false, exited: false, closed: false,
+      specs: specs, found: found}
+    state.popup = popup_menu(labels, {
       title: ' SimpleRemote targets ',
-      callback: (_id, result) => SelectCandidate(specs, result),
+      callback: (_id, result) => {
+        StopDockerDiscovery(state)
+        SelectCandidate(specs, result)
+      },
       maxheight: min([18, &lines - 4]),
       minwidth: min([72, &columns - 4]),
     })
+    if executable('docker')
+      StartDockerDiscovery(state)
+    endif
   else
+    # Never block a console picker on Docker. Connect by profile or name.
     SelectCandidate(specs, inputlist(['SimpleRemote targets:'] + labels))
   endif
 enddef

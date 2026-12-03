@@ -17,7 +17,10 @@ CONTENTS                                                    *simpleremote*
 SimpleRemote keeps Vim and its UI local while connecting filesystem and
 process operations to an SSH host or a Docker container.  The target picker
 combines configured profiles, recent connections, ~/.ssh/config hosts, and
-running Docker containers.
+running Docker containers.  Profiles, recent targets, SSH aliases and manual
+SSH/Docker entry are available immediately; the popup appends Docker results
+without changing the selected row.  A stopped or slow Docker engine cannot
+block the picker.  Without popup support, enter a container by name or profile.
 
 The plugin prefers a real local projection because normal filesystem paths are
 the only reliable way to support arbitrary Vim plugins:
@@ -101,6 +104,8 @@ Options:
                                       a session restore opens no tree)
   g:simpleremote_sync_tree_root       1 to follow SimpleTree root changes
   g:simpleremote_default_root         root used by the target picker
+  g:simpleremote_container_discovery_timeout_ms
+                                      Docker listing deadline (default 1500)
   g:simpleremote_tree_width           virtual tree width
   g:simpleremote_tree_use_nerdfont    use Nerd Font icons (inherits SimpleTree)
   g:simpleremote_tree_show_file_icons show file-type icons
